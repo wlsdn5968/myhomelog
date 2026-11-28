@@ -642,6 +642,10 @@ async function getAIRecommendations(userCondition) {
   // COLLECT-DETAIL-2026-10-18: 종전 collectDetail 의 alias·queries 는 '기다린 시간'이라 어느 호출이 느린지 못 가른다 —
   //   별칭·단지 목록·구별 거래 각각의 실제 소요와 구별 상위 3곳(ms·행 수)을 같은 로그에 싣는다. 동작 변경 없음.
   const _cq = { regions: [], aliasMs: null, aptListMs: null };
+  // DEGRADED-SHORT-CACHE-1128 (plans/218): 일부 조회가 실패해 덜 채운 결과인지 모은다.
+  //   [왜] 지역별 거래 조회 실패를 [] 로 바꿔 계속하면 빈약한 결과가 3시간 동안 정상 결과처럼 기억됐다.
+  //   [어떻게] 이유 이름만 담는다(사용자 입력은 담지 않는다). 아래 결과 만들기에서 짧은 기억과 degraded 표시로 바꾼다.
+  const _degradedWhy = new Set();
   const _timed = async (p, set) => { const s0 = Date.now(); try { return await p; } finally { set(Date.now() - s0); } };
   const aliasMapPromise = _timed(getAliasCanonicalMap(targetRegions.map(r => r.lawdCd)), ms => { _cq.aliasMs = ms; });
   // APTLIST-DB-2026-08-30 (Sprint OOOOOOO): 단지 목록의 **1순위는 DB(apt_master)** 다.
@@ -656,14 +660,20 @@ async function getAIRecommendations(userCondition) {
   const [aptListArrays, txArrays] = await Promise.all([
     Promise.allSettled(
       targetRegions.map(r => (_broadMode ? Promise.resolve([]) : getAptListBySgg(r.lawdCd)))
-    ).then(results => results.map(r => r.status === 'fulfilled' ? r.value : [])),
+    ).then(results => results.map(r => {
+      if (r.status === 'fulfilled') return r.value;
+      _degradedWhy.add('aptList'); // DEGRADED-SHORT-CACHE-1128
+      return [];
+    })),
     Promise.allSettled(
       // REC-PERF-2026-07-10 (Sprint EEEE): 지역 단일쿼리 우선(12왕복→1왕복/지역, 131ms 실측) —
       //   null(미ingest·실패)이면 기존 월별 경로(MOLIT API 폴백 포함)로 안전 fallback.
       targetRegions.map(async r => {
         const s0 = Date.now();
-        const v = (await getRegionRecentTransactions(r.lawdCd))
-          ?? (_broadMode ? [] : await getTransactionsByApt(r.lawdCd, ''));
+        const _rv = await getRegionRecentTransactions(r.lawdCd);
+        if (_rv == null && _broadMode) _degradedWhy.add('regionTx'); // DEGRADED-SHORT-CACHE-1128: 광역에서 null 이면 [] 로 넘어간다
+        const v = _rv ?? (_broadMode ? [] : await getTransactionsByApt(r.lawdCd, ''));
+        if (v && v.partial === true) _degradedWhy.add('txPartial'); // 일부 달을 못 읽은 표본(transactionService 의 _markPartial)
         _cq.regions.push({ lawd: r.lawdCd, ms: Date.now() - s0, rows: Array.isArray(v) ? v.length : 0 });
         return v;
       })
@@ -672,6 +682,7 @@ async function getAIRecommendations(userCondition) {
       logger.warn({
         region: targetRegions[i].name, errMsg: r.reason?.message,
       }, 'PropertyService 지역별 거래 조회 실패');
+      _degradedWhy.add('regionTx'); // DEGRADED-SHORT-CACHE-1128
       return [];
     })),
   ]);
@@ -1590,6 +1601,10 @@ async function getAIRecommendations(userCondition) {
     }
   }
 
+  // DEGRADED-SHORT-CACHE-1128 (plans/218): 건축물대장 지연도 같은 "덜 채운 결과"로 센다.
+  if (_brLate > 0) _degradedWhy.add('brLate');
+  const _isDegraded = _degradedWhy.size > 0;
+  if (_isDegraded) logger.warn({ source: 'rec-degraded', why: [..._degradedWhy], regions: targetRegions.length }, '추천 결과가 덜 채워져 짧게만 기억');
   const result = {
     recommendations: finalRecs,
     targetRegions,
@@ -1600,11 +1615,14 @@ async function getAIRecommendations(userCondition) {
     referenceCount: 0,
     coordMissingCount: missingCoords,
     disclaimer: '본 결과는 국토교통부 실거래가 데이터 기반 정보 정리이며, 매수·매도 추천이 아니에요. 모든 의사결정의 책임은 본인에게 있어요.',
+    ...(_isDegraded ? { degraded: true } : {}), // DEGRADED-SHORT-CACHE-1128: 화면 표시는 별도 계획. 서버 응답 필드까지만
   };
-  // BR-BUDGET-2026-10-18: 건축물대장을 기다리다 끊은 단지가 있으면 덜 채운 결과라 10분만 캐시한다(늦은 조회가 DB 에 저장된 뒤 다시 계산).
-  const _recTtl = _brLate > 0 ? 600 : 10800;
+  // BR-BUDGET-2026-10-18 + DEGRADED-SHORT-CACHE-1128: 덜 채운 결과(건축물대장 지연, 일부 조회 실패)는 서버 안에만 10분 기억하고 Redis 에는 쓰지 않는다.
+  const _recTtl = _isDegraded ? 600 : 10800;
   cache.set(cacheKey, result, _recTtl); // REC-PERF-2026-07-10 (Sprint EEEE): 30min→3h — 데이터는 daily cron만 갱신, 인기 조합 콜드 빈도 1/6
-  require('./redisCache').rset(cacheKey, result, _recTtl).catch(() => {}); // Sprint AAAAAA — 인스턴스 간 공유(fire-and-forget)
+  // DEGRADED-SHORT-CACHE-1128: 서버리스는 응답 뒤 인스턴스를 멈춘다(search.js FREEZE-FIX-2026-08-16 과 같은 이유). 정상 결과의 Redis 저장은 응답 전에 끝낸다.
+  //   rset 은 안에서 오류를 삼켜 절대 거절하지 않으므로 .catch 가 필요 없다.
+  if (!_isDegraded) await require('./redisCache').rset(cacheKey, result, _recTtl); // Sprint AAAAAA — 인스턴스 간 공유
   return { ...result, fromCache: false };
 }
 

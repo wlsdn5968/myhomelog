@@ -477,7 +477,10 @@ async function _withRecStubs(fixture, fn) {
     [txPath]: {
       ...realTx,
       // ⚠ 네트워크/DB 함수만 덮어쓴다 — LAWD_CODES·LAWD_CODE_TO_NAME·RETIRED_LAWD_CODES 는 실값 그대로.
-      getRegionRecentTransactions: async (lawdCd) => rawTx.filter(t => t.lawdCd === lawdCd),
+      // DEGRADED-SHORT-CACHE-1128 (plans/218): 픽스처가 지역별 조회를 갈아끼울 수 있다(일부 지역 실패 재현). 두 번째 인자 base 는 종전 동작이다.
+      getRegionRecentTransactions: fixture.getRegionRecentTransactions
+        ? (lawdCd) => fixture.getRegionRecentTransactions(lawdCd, async (l) => rawTx.filter(t => t.lawdCd === l))
+        : async (lawdCd) => rawTx.filter(t => t.lawdCd === lawdCd),
     },
     [facPath]: {
       ...realFac, // verifyCandidate·bonbun 은 순수 함수라 실제 구현을 그대로 재사용한다(사본 금지)

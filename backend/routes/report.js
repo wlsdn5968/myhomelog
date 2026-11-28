@@ -120,7 +120,10 @@ router.post('/generate', async (req, res) => {
 
     // 1) 정부 정책 최신 스냅샷
     const _rt = _stageTimer(); // REPORT-STAGE-1114
-    const policyData = await getPolicyContext().catch(() => ({}));
+    // DEGRADED-SHORT-CACHE-1128 (plans/218): 일부 조회가 실패해 덜 채운 보고서인지 모은다(이유 이름만).
+    //   [왜] 정책, 미분양, 지역 추이, 전세 조회가 실패해도 정상본과 똑같이 6시간 기억되고 Redis 로 퍼졌다.
+    const _degradedParts = new Set();
+    const policyData = await getPolicyContext().catch(() => { _degradedParts.add('policy'); return {}; });
     _rt.mark('policy');
 
     // 2) 추천 단지 fetch (기존 propertyService 우선, 없으면 단순 query)
@@ -140,7 +143,7 @@ router.post('/generate', async (req, res) => {
         const _sgg = candidates[0] && candidates[0].sigungu;
         if (!_sgg) return null;
         try { return await require('../services/kosisService').getUnsoldTrend(userInput.region, _sgg); }
-        catch (_) { return null; }
+        catch (_) { _degradedParts.add('unsold'); return null; } // DEGRADED-SHORT-CACHE-1128: 던졌을 때만 센다(자료 없음 null 은 정상)
       })(),
       // REGION-TREND-2026-07-14 (Sprint KKKKK): 대상 지역(구) 월별 거래량 추이 — 자체 DB 월별 집계.
       //   getRegionRecentTransactions 는 분석탭과 동일 함수·6h 캐시 공유라 추가 부하 미미. 실패 시 null(graceful).
@@ -182,10 +185,12 @@ router.post('/generate', async (req, res) => {
             ...(ageBands.length >= 2 ? { ageBands } : {}),
             note: '최근 월은 신고 지연(계약 후 30일 내 신고)으로 집계 중일 수 있어요',
           };
-        } catch (_) { return null; }
+        } catch (_) { _degradedParts.add('trend'); return null; } // DEGRADED-SHORT-CACHE-1128
       })(),
     ]);
     const _freeCtx = { dataBasis: _dataBasis, unsoldTrend: _unsold, regionTxTrend: _regionTrend };
+    if (_dataBasis == null) _degradedParts.add('basis'); // getDataBasis 는 DB 조회 오류일 때 null 을 돌려준다(admin 없음은 위에서 503 으로 이미 걸러짐)
+    for (const p of (candidates._degraded || [])) _degradedParts.add(p); // fetchCandidateApts 가 모은 이유(4-6)
     _rt.mark('context');
     // REPORT-STAGE-1114: 캐시 미스로 실제 생성한 요청의 단계별 소요(ms). 사용자 입력은 싣지 않는다.
     logger.info({ source: 'report-stages', stages: _rt.done(), candidateStages: candidates._stages || null }, '보고서 단계별 소요');
@@ -268,13 +273,18 @@ router.post('/generate', async (req, res) => {
       generatedAt: new Date().toISOString(),
       disclaimer: '본 보고서는 국토교통부·한국부동산원 공공 데이터 기반 정보 정리이며, 투자자문업·중개업·대출모집인업이 아닙니다. 매수·매도 추천 X, 미래 가격 예측 X. 모든 의사결정과 책임은 본인에게 있습니다.',
       ...(_aiDown ? { aiUnavailable: true, aiUnavailableReason: _aiDown } : {}),
+      ...(_degradedParts.size ? { degraded: true } : {}), // DEGRADED-SHORT-CACHE-1128: 화면 표시는 별도 계획
     };
     // CACHE-TTL-2026-07-14 (Sprint JJJJJ): 정상판 30분 → 6h. 기반 데이터가 전부 일/시간 단위 갱신
     //   (실거래 daily ingest · dataBasis 6h 캐시 · 정책 스냅샷 · KOSIS 월간)이라 최신성 손실 없이
     //   동일 입력 재요청의 AI 호출을 스킵 → 비용 절감. degrade(5분)는 AI 복구 시 빠른 교체 위해 유지.
-    cache.set(cacheKey, out, _aiDown ? 300 : 21600);
-    // Sprint KKKKK: Redis 에도 저장(인스턴스 간 공유) — 정상판만(degrade 는 AI 복구 시 빨리 갱신돼야 함)
-    if (!_aiDown) require('../services/redisCache').rset(cacheKey, out, 21600);
+    // DEGRADED-SHORT-CACHE-1128 (plans/218): 덜 채운 보고서는 서버 안에만 5분(AI 열화와 같은 길이) 기억하고 Redis 에는 쓰지 않는다.
+    const _short = !!_aiDown || _degradedParts.size > 0;
+    if (_degradedParts.size) logger.warn({ source: 'report-degraded', why: [..._degradedParts] }, '보고서가 덜 채워져 짧게만 기억');
+    cache.set(cacheKey, out, _short ? 300 : 21600);
+    // Sprint KKKKK: Redis 에도 저장(인스턴스 간 공유) — 정상판만(degrade 는 복구 시 빨리 갱신돼야 함)
+    // DEGRADED-SHORT-CACHE-1128: 응답 전에 끝낸다(서버리스 동결). rset 은 오류를 삼켜 거절하지 않는다.
+    if (!_short) await require('../services/redisCache').rset(cacheKey, out, 21600);
     res.json({ ...out, fromCache: false });
   } catch (e) {
     // P0 (Agent 3차 audit, 2026-05-04): BudgetExceededError 처리 누락 → Pro 가입 funnel 차단
@@ -1155,6 +1165,7 @@ function _poolFromRegionRows(perGu, { minSqm, maxSqm, minAmt, maxAmt, since, max
 /** 추천 단지 후보 fetch — molit + apt_master 통합 + 점수 매칭 + 다양성 */
 async function fetchCandidateApts(admin, input, limit) {
   const _st = _stageTimer(); // REPORT-STAGE-1114: 단계별 소요 계측(동작은 그대로)
+  const _deg = new Set(); // DEGRADED-SHORT-CACHE-1128 (plans/218): 후보 단계에서 덜 채운 이유(끝에서 비열거 속성 _degraded 로 붙인다)
   const buy = parseFloat(input.maxBudget) || 0;
   const region = String(input.region || '').trim();
   // REGION-CODE-2026-08-30 (Sprint OOOOOOO): 프론트 지역 칩이 실어 보내는 시군구 코드.
@@ -1778,6 +1789,7 @@ async function fetchCandidateApts(admin, input, limit) {
         '보고서 대표평형 재집계 (예산밴드 미적용)');
     }
   } catch (e) {
+    _deg.add('reagg'); // DEGRADED-SHORT-CACHE-1128
     // 실패해도 기존 값으로 보고서는 나간다 — 다만 그 사실을 남긴다(조용한 열화 금지).
     logger.warn({ err: e.message }, '보고서 대표평형 재집계 실패 — 예산밴드 기준 값으로 표시됨');
   }
@@ -1792,19 +1804,19 @@ async function fetchCandidateApts(admin, input, limit) {
   //   실패하면 null 로 남겨 종전대로 '미확인' — 조회 실패를 '비규제' 로 단정하지 않는다.
   let _regCodes = null;
   try {
-    const _snap = await getSnapshot('housing_loan_2025').catch(() => null);
+    const _snap = await getSnapshot('housing_loan_2025').catch(() => { _deg.add('regulation'); return null; }); // DEGRADED-SHORT-CACHE-1128
     const _seoul = _snap?.data?.regulatedRegions?.seoul;
     if (_snap && _snap.data) _seoulRegulated = !!_seoul; // 스냅샷을 읽은 경우에만 반영
-  } catch (_) { /* 보수적 기본값 유지 */ }
+  } catch (_) { _deg.add('regulation'); /* 보수적 기본값 유지 */ } // DEGRADED-SHORT-CACHE-1128
   try {
     const _rc = await require('../services/regulationsService').getRegulatedLawdCodes();
-    if (_rc && _rc.codes) _regCodes = _rc.codes;
+    if (_rc && _rc.codes) _regCodes = _rc.codes; else _deg.add('regulation'); // DEGRADED-SHORT-CACHE-1128
     // 스냅샷에 있는데 LAWD_CODES 로 해석 못 한 지역은 **조용히 빠진다** — 보고서 경로에서도 보이게 남긴다.
     //   (행정구역 개편·오타로 규제지역이 소리 없이 누락되는 것을 막기 위함.)
     if (_rc && Array.isArray(_rc.unmatched) && _rc.unmatched.length) {
       logger.warn({ unmatched: _rc.unmatched }, '보고서 규제 판정: 미매핑 규제지역 — 해당 지역은 미확인으로 표시된다');
     }
-  } catch (_) { /* null 유지 → 비서울은 종전대로 미확인 */ }
+  } catch (_) { _deg.add('regulation'); /* null 유지 → 비서울은 종전대로 미확인 */ } // DEGRADED-SHORT-CACHE-1128
   for (const c of out) {
     applyObjectiveScore(c, _seoulRegulated, _regCodes);
   }
@@ -1849,8 +1861,12 @@ async function fetchCandidateApts(admin, input, limit) {
     _st.mark('reaggAndSelect');
     const _rentByLawd = new Map();
     await Promise.all(_lawds.map(async (l) => {
-      try { _rentByLawd.set(l, await getJeonseByApt(l, '')); } // query '' → 전체 목록 (includes('') 항상 true)
-      catch (_) { _rentByLawd.set(l, []); }
+      try {
+        const _r = await getJeonseByApt(l, ''); // query '' → 전체 목록 (includes('') 항상 true)
+        _rentByLawd.set(l, _r);
+        // DEGRADED-SHORT-CACHE-1128: 일부 달을 못 읽은 표본이면 덜 채운 것으로 센다(전세가율 monthsSampled 와 같은 근거)
+        if (_r && Array.isArray(_r.monthsFailed) && _r.monthsFailed.length) _deg.add('rent');
+      } catch (_) { _rentByLawd.set(l, []); _deg.add('rent'); } // DEGRADED-SHORT-CACHE-1128: 실패를 빈 목록으로만 두면 정상본과 구별이 안 된다
     }));
     for (const c of finalOut) {
       if (!c.lawd_cd || !(c.avgPrice > 0)) continue;
@@ -1886,6 +1902,7 @@ async function fetchCandidateApts(admin, input, limit) {
       }
     }
   } catch (e) {
+    _deg.add('rent'); // DEGRADED-SHORT-CACHE-1128
     logger.warn({ err: e.message }, '전세가율 일괄 계산 실패 — 비노출로 진행');
   }
 
@@ -1900,6 +1917,7 @@ async function fetchCandidateApts(admin, input, limit) {
 
   _st.mark('rent');
   Object.defineProperty(finalOut, '_stages', { value: _st.done(), enumerable: false });
+  Object.defineProperty(finalOut, '_degraded', { value: [..._deg], enumerable: false }); // DEGRADED-SHORT-CACHE-1128: 라우터가 읽는다(후보 목록 JSON 에는 실리지 않는다)
   return finalOut;
 }
 
