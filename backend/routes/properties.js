@@ -20,8 +20,11 @@ router.post('/recommend', validatePropertySearch, async (req, res) => {
     minHouseholds, minParkingRatio, saleOnly, // FILTER-2026-07-12: 좋은-아파트 조건 필터
   } = req.body || {};
 
-  if (!maxBudget || maxBudget <= 0) {
-    return res.status(400).json({ error: '매수 예산(maxBudget) 필수' });
+  // REC-BUDGET-1128 (plans/220): 종전엔 글자 'abc' 가 '<= 0' 검사를 통과해 NaN 으로 계산과 기억 열쇠(rec:v30:...:NaN:...)까지 갔고, 상한도 없었다.
+  //   보고서(report.js)와 같은 범위(0.1억에서 500억)를 벗어나거나 숫자로 못 바꾸면 400. 소수 셋째 자리부터는 반올림해 기억 열쇠가 끝없이 늘지 않게 한다.
+  const _budget = Number.parseFloat(maxBudget);
+  if (!Number.isFinite(_budget) || _budget < 0.1 || _budget > 500) {
+    return res.status(400).json({ error: '매수 예산(maxBudget)은 0.1억에서 500억 사이의 숫자여야 해요' });
   }
 
   // PYEONG-FILTER-FIX-2026-05-21 (운영자 발견 "단지 정리 목록이 이상하게 나와"):
@@ -29,7 +32,7 @@ router.post('/recommend', validatePropertySearch, async (req, res) => {
   //   getAIRecommendations 에 undefined 전달 → minPy=15/maxPy=60 기본값 → 평형 필터 무시.
   //   (예: "중형 23~33평" 요청에 18·20·21평 단지 혼입). minArea/maxArea pass-through 로 수정.
   const result = await getAIRecommendations({
-    maxBudget: parseFloat(maxBudget),
+    maxBudget: Math.round(_budget * 100) / 100,
     myCash: parseFloat(myCash) || 0,
     availableLoan: parseFloat(availableLoan) || 0,
     region: region || '서울',

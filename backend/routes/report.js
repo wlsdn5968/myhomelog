@@ -43,6 +43,38 @@ const crypto = require('crypto');
 
 const router = express.Router();
 
+// REPORT-KEY-1128 (plans/220): 보고서 기억 열쇠는 보고서가 실제로 읽는 11개 필드만, 같은 모양으로 고쳐서 만든다.
+//   [왜] 종전엔 요청 본문의 모든 키로 해시를 만들어, 읽지 않는 값(annualIncome, workplaceArea, schoolNeeded)이나
+//     모르는 키, 지역 앞뒤 빈칸과 NFD 표기만 달라도 같은 보고서를 다시 만들었다.
+//   [어떻게] 필드 11개를 고정된 순서의 객체로 만들어 JSON 으로 해시한다. 글자는 NFC 와 trim, 숫자는 소수 둘째 자리 반올림.
+//     lawdCd 는 후보 조회(fetchCandidateApts)가 쓰는 것과 같은 규칙(5자리 숫자만, 순서 유지)으로 거른다.
+//     지역 코드 순서를 바꿔도 같은 결과인지는 확인하지 못했으므로 순서는 합치지 않는다(다른 열쇠가 될 뿐 틀린 결과는 없다).
+//   보고서가 읽는 필드를 새로 쓰면 REPORT_KEY_FIELDS 와 _reportKeyInput 에 반드시 더할 것(안 더하면 다른 입력이 같은 보고서로 나간다).
+const REPORT_KEY_FIELDS = ['maxBudget', 'myCash', 'region', 'lawdCd', 'pyeong', 'priority', 'kidPlan', 'stayYears', 'isFirstBuyer', 'firstBuyerKnown', 'houseStatus'];
+const _round2 = (n) => Math.round(n * 100) / 100;
+const _keyText = (v) => String(v == null ? '' : v).normalize('NFC').trim();
+const _keyNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? _round2(v) : null);
+function _reportKeyInput(u) {
+  const x = u || {};
+  return {
+    maxBudget: _keyNum(x.maxBudget),
+    myCash: _keyNum(x.myCash),
+    region: _keyText(x.region),
+    lawdCd: _keyText(x.lawdCd).split(',').map(s => s.trim()).filter(s => /^\d{5}$/.test(s)).join(','),
+    pyeong: _keyText(x.pyeong),
+    priority: _keyText(x.priority),
+    kidPlan: _keyText(x.kidPlan),
+    stayYears: _keyText(x.stayYears),
+    isFirstBuyer: x.isFirstBuyer === true,
+    firstBuyerKnown: x.firstBuyerKnown !== false,
+    houseStatus: _keyText(x.houseStatus),
+  };
+}
+function _reportCacheKey(u, version) {
+  const h = crypto.createHash('sha256').update(JSON.stringify(_reportKeyInput(u))).digest('hex').slice(0, 16);
+  return `report:${version}:noai:${h}`;
+}
+
 router.post('/generate', async (req, res) => {
   const userInput = req.body || {};
   const userId = req.user?.id || null;
@@ -74,7 +106,7 @@ router.post('/generate', async (req, res) => {
   const _inc = _num(userInput.annualIncome);
   userInput.annualIncome = Number.isFinite(_inc) ? _clamp(_inc, 0, 1000000) : 0;
   // 자유입력 문자열 — 40자 제한 (prompt 토큰 폭주·injection 표면 축소).
-  userInput.region = _str(userInput.region, 40);
+  userInput.region = _str(String(userInput.region).normalize('NFC').trim(), 40).trim(); // REPORT-KEY-1128: 열쇠와 후보 조회가 같은 글자를 보게 한다(추천 쪽 propertyService 와 같은 NFC, trim)
   userInput.lawdCd = _str(userInput.lawdCd, 41); // MULTI-REGION-2026-08-30: 5자리×6 + 콤마 5
   userInput.workplaceArea = _str(userInput.workplaceArea, 40);
   // enum 필드 — 화이트리스트 외 값(garbage·injection 문자열)은 안전 기본값으로 정규화.
@@ -88,17 +120,18 @@ router.post('/generate', async (req, res) => {
   //   구버전 클라이언트(필드 없음)는 종전대로 '확인됨'으로 본다.
   userInput.firstBuyerKnown = userInput.firstBuyerKnown !== false;
   userInput.schoolNeeded = !!userInput.schoolNeeded;
+  // REPORT-KEY-1128: 열쇠가 소수 둘째 자리로 반올림하므로 실제 계산도 같은 값으로 한다.
+  userInput.maxBudget = _round2(userInput.maxBudget);
+  if (userInput.myCash != null) userInput.myCash = _round2(userInput.myCash);
 
-  // 캐시 키 — 동일 입력 30분 캐시
-  // MOB-AUDIT-2026-05-03: JSON.stringify 의 key 순서 비결정성 → 동일 입력 두 번째 호출이 fresh 가 될 수 있음
-  //   → keys sort 후 stringify (결정성 보장) — 비용 절감
-  const _sortedInput = Object.keys(userInput).sort().reduce((o, k) => { o[k] = userInput[k]; return o; }, {});
+  // 캐시 키: 보고서가 읽는 필드만(REPORT_KEY_FIELDS). 같은 입력은 6시간 기억한다(아래 cache.set 과 redis rset).
   // SCORE-VER-2026-09-02 (감사 P0-2): 캐시 키가 **입력 해시뿐**이라 산식을 바꿔도 옛 결과가 그대로 나온다.
   //   (같은 함정을 추천 경로는 `rec:vNN` 으로 이미 막고 있었다 — 보고서만 버전이 없었다.)
   //   점수·표시 규칙을 바꾸면 이 값을 올릴 것.
   //   v2 감사 P0-2(카카오 실패 null) · v3 감사 P1-5(모름 보너스 중간값) — 올릴 때 사유를 한 줄 추가할 것.
+  //   v4 유지(REPORT-KEY-1128, plans/220): 열쇠의 해시 입력이 바뀌어 옛 열쇠는 새 열쇠와 겹치지 않고 6시간 뒤 저절로 사라진다. 보고서 내용은 같으니 올리지 않는다.
   const SCORE_VERSION = 'v4'; // DISTRICT-SCALE-2026-09-05 위계 가점 축소
-  const cacheKey = `report:${SCORE_VERSION}:noai:${crypto.createHash('sha256').update(JSON.stringify(_sortedInput)).digest('hex').slice(0, 16)}`;
+  const cacheKey = _reportCacheKey(userInput, SCORE_VERSION);
   let hit = cache.get(cacheKey);
   // REDIS-CACHE-2026-07-14 (Sprint KKKKK): 로컬 미스 시 Redis 2차 조회 — 다른 인스턴스가 만든 보고서
   //   재사용(동일 입력의 AI 재호출 차단). 미설정/오류 시 undefined → 기존 흐름 그대로.
@@ -1932,3 +1965,6 @@ module.exports._poolFromRegionRows = _poolFromRegionRows;
 // TEST-EXPORT-2026-09-02 (감사 P0-2): 회귀 주입 실측 결과 이 함수의 null 가드가 **무커버리지**였다
 //   (가드를 지우고 테스트를 돌렸더니 136 pass 로 그냥 통과했다). 순수 함수라 export 해서 실제 실행으로 고정한다.
 module.exports.applyObjectiveScore = applyObjectiveScore;
+module.exports._reportCacheKey = _reportCacheKey; // REPORT-KEY-1128: 검사용
+module.exports._reportKeyInput = _reportKeyInput; // REPORT-KEY-1128: 검사용
+module.exports.REPORT_KEY_FIELDS = REPORT_KEY_FIELDS; // REPORT-KEY-1128: 검사용
