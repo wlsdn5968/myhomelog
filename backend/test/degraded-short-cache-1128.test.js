@@ -170,12 +170,12 @@ test('보고서 소스: 짧은 기억, Redis 대기, 이유 표식이 있다', (
 });
 
 
-// 반증 검토(2026-11-28): 인천 28110, 28720, 28140 은 6개월 거래가 0건이라 단일 조회가 null 을 돌려준다(운영 DB 조회로 확인).
+// 반증 검토(2026-11-28): 인천 28720(옹진군) 등은 6개월 거래가 0건이라(28110, 28140 은 행정구역 개편으로 폐지된 코드) 단일 조회가 null 을 돌려준다(운영 DB 조회로 확인).
 //  광역 검색에서 이 null 을 실패로 세면 인천 전체 검색이 늘 짧게 기억되고 Redis 에 못 올라간다. 실패(onError)만 센다.
 const BROAD = { maxBudget: 6, region: '인천', houseStatus: '무주택', isFirstBuyer: false };
 const FIX_IC = (fn) => ({
-  lawdCd: '28260', sigungu: '서구', umdNm: '청라동',
-  complexes: [{ name: '청라정상단지', lawdCd: '28260', buildYear: 2012, price: 50000, n: 3, households: 1000 }],
+  lawdCd: '28185', sigungu: '연수구', umdNm: '송도동',
+  complexes: [{ name: '송도정상단지', lawdCd: '28185', buildYear: 2012, price: 50000, n: 3, households: 1000 }],
   getRegionRecentTransactions: fn,
 });
 
@@ -185,7 +185,7 @@ test('광역: 거래 없는 지역의 null 은 정상이라 degraded 가 없고 
   try {
     await _withRecStubs(FIX_IC(async (lawdCd, base) => {
       asked.push(lawdCd);
-      if (lawdCd === '28260') return base(lawdCd);
+      if (lawdCd === '28185') return base(lawdCd);
       return null;
     }), async (ps) => {
       require('../services/redisCache').rset = async () => {};
@@ -193,7 +193,7 @@ test('광역: 거래 없는 지역의 null 은 정상이라 degraded 가 없고 
       assert.equal('degraded' in result, false, JSON.stringify(result.degraded));
     });
     assert.ok(asked.length > 3, `광역 검색이 아니다: ${asked.join(',')}`);
-    assert.ok(asked.includes('28110'));
+    assert.ok(asked.includes('28720'), '옹진군(6개월 0건)을 묻지 않았다');
     assert.ok(spy.ttls.includes(10800), JSON.stringify(spy.ttls));
     assert.ok(!spy.ttls.includes(600));
   } finally { spy.restore(); }
@@ -204,8 +204,8 @@ test('광역: 조회가 실패(onError)한 지역이 있으면 degraded 를 싣�
   const rsetTtls = [];
   try {
     await _withRecStubs(FIX_IC(async (lawdCd, base, opts) => {
-      if (lawdCd === '28260') return base(lawdCd);
-      if (lawdCd === '28110') { opts.onError(new Error('가짜 실패')); return null; }
+      if (lawdCd === '28185') return base(lawdCd);
+      if (lawdCd === '28720') { opts.onError(new Error('가짜 실패')); return null; }
       return null;
     }), async (ps) => {
       require('../services/redisCache').rset = async (k, v, ttl) => { rsetTtls.push(ttl); };
