@@ -5532,6 +5532,7 @@ function _updateAuthUi(session){
     const nm=document.getElementById('acctName'); if(nm) nm.textContent=_name.slice(0,20);
     if(badge) badge.textContent = _name.slice(0,12);
     closeLogin();
+    try{ _reconcileLocalOwner(session.user.id); }catch(_){} // LOCAL-OWNER-1128 (plans/216): 이 기기 목록의 주인을 로그인한 계정으로 맞춘다. 다른 계정 것이면 올리기 전에 비운다
     // SYNC-DEDUPE-2026-07-11 (Sprint IIII): getSession+SIGNED_IN+TOKEN_REFRESHED 다발 발화로
     //   서버 동기화가 로드당 6~7회 반복되던 것 — 같은 access_token 이면 1회만 (UI 갱신은 매번 유지,
     //   TOKEN_REFRESHED 로 새 토큰이 오면 다시 1회 — 정상).
@@ -5591,7 +5592,8 @@ async function _migrateBookmarksOnce(){
 
   try {
     // ── 1) PUSH (1회만 — 새 유저라면 빈 배열이라도 OK) ──
-    if(!localStorage.getItem(flagKey)){
+    // LOCAL-OWNER-1128 (plans/216): 주인이 다른 계정 것이면 올리지 않는다(위 _updateAuthUi 에서 이미 비웠겠지만, 비우기가 실패한 경우의 이중 안전망).
+    if(!localStorage.getItem(flagKey) && !_ownerIsForeign(userId)){
       const items = local.map(b => ({
         // BK-KEY-UNIFY (Sprint HHHHHH): 레거시로 aptName 을 키로 보내던 것 — 상시 sync(7127)와 동일한
         //   정확 식별자 우선 규칙으로 통일. (실측: 같은 단지가 A13921005 + composite: 2행으로 갈라진 근본 원인)
@@ -10936,6 +10938,52 @@ function calcTotalCostHTML(price,loan,houseStatus,isFirstBuyer,isRegulated){
 // ── 북마크 ────────────────────────────────────────────────
 const BK_KEY='mhl_bookmarks';
 function getBookmarks(){try{return JSON.parse(localStorage.getItem(BK_KEY)||'[]');}catch{return[];}}
+// LOCAL-OWNER-1128 (plans/216): 이 기기의 관심 단지와 임장 기록이 누구 것인지 적어 둔다.
+//   [왜] 같은 브라우저에서 계정 A 가 로그아웃하고 계정 B 가 처음 로그인하면, B 는 "한 번만 올리기" 표시가 없어
+//     _migrateBookmarksOnce 가 이 기기의 목록(A 의 관심 단지와 메모)을 B 서버로 올렸다.
+//   [어떻게] mhl_local_owner: 없음 = 로그인 없이 담은 것(첫 로그인에 올리는 기능은 그대로), 사용자 번호 = 그 계정이 로그인한 채 담은 것.
+//     주인이 다른 계정이 로그인하면 올리지 않고 서버에 사본이 있는 것만 이 기기에서 비운다.
+//     알림 목표가와 거래 일정은 서버 사본이 없어 비우지 않는다(운영자 결정 대기, plans/216 "정할 것").
+const LOCAL_OWNER_KEY='mhl_local_owner';
+const _LOCAL_OWNED_KEYS=['mhl_bookmarks','mhl_bookmarks_synced_at','mhl_notes'];
+function _getLocalOwner(){try{return localStorage.getItem(LOCAL_OWNER_KEY)||'';}catch{return'';}}
+function _setLocalOwner(id){try{localStorage.setItem(LOCAL_OWNER_KEY,String(id));}catch(_){}}
+function _ownerIsForeign(userId){const o=_getLocalOwner();return !!o&&o!==String(userId);}
+// 주인 표시가 없는 옛 기기용: 이 기기에서 다른 계정이 로그인한 흔적(올리기 표시)이 있고 이 계정의 표시는 없으면 true.
+function _otherAccountLoggedInHere(userId){
+  try{
+    const mine='mhl_bookmarks_migrated:'+userId;
+    let other=false;
+    for(let i=0;i<localStorage.length;i++){
+      const k=localStorage.key(i)||'';
+      if(k===mine) return false;
+      if(k.startsWith('mhl_bookmarks_migrated:')) other=true;
+    }
+    return other;
+  }catch{return false;}
+}
+// 로그인한 계정으로 주인을 맞춘다. 돌려주는 값: 'same'(이미 이 계정 것), 'adopt'(로그인 없이 담은 것을 이 계정 것으로 삼음), 'cleared'(다른 계정 것이라 비움)
+function _reconcileLocalOwner(userId){
+  const uid=String(userId||'');
+  if(!uid) return 'same';
+  const owner=_getLocalOwner();
+  if(owner===uid) return 'same';
+  if(!owner && !_otherAccountLoggedInHere(uid)){ _setLocalOwner(uid); return 'adopt'; }
+  let had=false;
+  try{
+    for(const k of _LOCAL_OWNED_KEYS){
+      const v=localStorage.getItem(k);
+      if(k!=='mhl_bookmarks_synced_at' && v && v!=='[]' && v!=='{}') had=true;
+      localStorage.removeItem(k);
+    }
+  }catch(_){}
+  _setLocalOwner(uid);
+  try{ _fnPulled.clear(); }catch(_){} // 임장 기록 받기 기억도 비운다(비우지 않으면 새 계정의 같은 단지 기록을 이 페이지에서 받지 않는다)
+  try{ renderBookmarks(); }catch(_){}
+  try{ if(currentDetail) renderFieldNote(currentDetail); }catch(_){}
+  if(had){ try{ toast('이 기기에 남아 있던 다른 계정의 관심 단지와 임장 기록을 정리했어요'); }catch(_){} }
+  return 'cleared';
+}
 
 // saveBookmarks: localStorage 가 즉시 쓰기 (sync) — 로그인 시 백그라운드 서버 동기화
 // 동기화 실패해도 UI 는 영향 X. 다음 saveBookmarks 호출 시 또는 로그인 시 재시도.
@@ -10956,6 +11004,7 @@ function _scheduleBookmarkSync(){
 async function _pushBookmarksToServer(){
   const A = window.MHL?.auth;
   if(!A?.user || !A?.session?.access_token) return; // 비로그인 — 동기화 X
+  if(_ownerIsForeign(A.user.id)) return; // LOCAL-OWNER-1128 (plans/216): 주인이 다른 계정의 목록은 이 계정으로 올리지 않는다
   if(_syncInflight) { _scheduleBookmarkSync(); return; } // 진행 중이면 다시 예약
   _syncInflight = true;
   _setSyncBadge('syncing');
