@@ -738,19 +738,20 @@ async function getAliasCanonicalMap(lawdCds) {
     //     pushNotify 는 canonical 명으로 담은 관심단지의 새 거래를 **알림에서 놓친다**(조용한 미발송).
     //   ⇒ 페이지 루프. 2차 정렬키는 kapt_code(pg_index 실측 PRIMARY KEY)라 경계 드리프트가 없다.
     const uniq = [...new Set(lawdCds.filter(Boolean))];
-    const PAGE = 1000;
-    for (let from = 0; from < 20000; from += PAGE) {   // apt_master 13,951행 → 최대 14페이지
-      const { data, error } = await admin.from('apt_master')
-        .select('kapt_code, apt_name, umd_nm, molit_aliases')
-        .in('lawd_cd', uniq)
-        .not('molit_aliases', 'is', null)
-        // ALIAS-NONEMPTY-2026-09-05: 별칭이 **있는** 행만 받는다. 실측 — 서울 3,397행 중 별칭 보유 1행, 경기 5,659행 중 0행인데
-        //   빈 배열까지 전부 받아 경기 광역 검색에서 6페이지·13초를 썼다(프리뷰 스테이지 타이밍 alias 13,767ms).
-        .neq('molit_aliases', '[]')
-        .order('kapt_code', { ascending: true })
-        .range(from, from + PAGE - 1);
-      if (error) throw new Error(error.message);
-      if (!data || !data.length) break;
+    const PAGE = 1000, MAX_PAGES = 20;   // apt_master 13,951행 → 최대 14페이지
+    // ALIAS-PAR-1128 (plans/213 2단계): 쪽을 하나씩 차례로 읽어 서울 광역(별칭 2,814행)이 왕복 3번이었다(11-28 운영 보고서 alias 4,105ms).
+    //   첫 쪽은 혼자 읽고, 꽉 찼으면 다음 쪽들을 4개씩 병렬로 읽되 처리는 쪽 순서대로 한다(같은 열쇠는 종전처럼 뒤 쪽이 덮는다).
+    //   덜 찬 쪽이나 빈 쪽에서 멈춘다. 결과 맵은 종전 차례 읽기와 같다(backend/test/alias-par-1128.test.js).
+    const _page = (from) => admin.from('apt_master')
+      .select('kapt_code, apt_name, umd_nm, molit_aliases')
+      .in('lawd_cd', uniq)
+      .not('molit_aliases', 'is', null)
+      // ALIAS-NONEMPTY-2026-09-05: 별칭이 **있는** 행만 받는다. 실측 — 서울 3,397행 중 별칭 보유 1행, 경기 5,659행 중 0행인데
+      //   빈 배열까지 전부 받아 경기 광역 검색에서 6페이지·13초를 썼다(프리뷰 스테이지 타이밍 alias 13,767ms).
+      .neq('molit_aliases', '[]')
+      .order('kapt_code', { ascending: true })
+      .range(from, from + PAGE - 1);
+    const _apply = (data) => {
       for (const r of data) {
         const al = Array.isArray(r.molit_aliases) ? r.molit_aliases : [];
         for (const a of al) {
@@ -758,7 +759,22 @@ async function getAliasCanonicalMap(lawdCds) {
           map.set(p.year ? `${p.name}|${r.umd_nm || ''}|${p.year}` : `${a}|${r.umd_nm || ''}`, r.apt_name);
         }
       }
-      if (data.length < PAGE) break;   // 마지막 페이지 — 통상 추천 경로(1~3지역)는 여기서 1회 종료
+    };
+    const first = await _page(0);
+    if (first.error) throw new Error(first.error.message);
+    const d0 = first.data || [];
+    _apply(d0);
+    if (d0.length === PAGE) {
+      const CONC = 4;
+      outer: for (let p0 = 1; p0 < MAX_PAGES; p0 += CONC) {
+        const results = await Promise.all(Array.from({ length: Math.min(CONC, MAX_PAGES - p0) }, (_, k) => _page((p0 + k) * PAGE)));
+        for (const { data, error } of results) {
+          if (error) throw new Error(error.message);
+          if (!data || !data.length) break outer;
+          _apply(data);
+          if (data.length < PAGE) break outer;   // 마지막 페이지
+        }
+      }
     }
   } catch (e) {
     failed = true;
