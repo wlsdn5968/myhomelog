@@ -168,3 +168,78 @@ test('보고서 소스: 짧은 기억, Redis 대기, 이유 표식이 있다', (
   assert.ok(src.includes('...(_degradedParts.size ? { degraded: true } : {})'));
   assert.ok(!src.includes("if (!_aiDown) require('../services/redisCache').rset"));
 });
+
+
+// 반증 검토(2026-11-28): 인천 28110, 28720, 28140 은 6개월 거래가 0건이라 단일 조회가 null 을 돌려준다(운영 DB 조회로 확인).
+//  광역 검색에서 이 null 을 실패로 세면 인천 전체 검색이 늘 짧게 기억되고 Redis 에 못 올라간다. 실패(onError)만 센다.
+const BROAD = { maxBudget: 6, region: '인천', houseStatus: '무주택', isFirstBuyer: false };
+const FIX_IC = (fn) => ({
+  lawdCd: '28260', sigungu: '서구', umdNm: '청라동',
+  complexes: [{ name: '청라정상단지', lawdCd: '28260', buildYear: 2012, price: 50000, n: 3, households: 1000 }],
+  getRegionRecentTransactions: fn,
+});
+
+test('광역: 거래 없는 지역의 null 은 정상이라 degraded 가 없고 3시간 기억한다', async () => {
+  const spy = spyRecTtl();
+  const asked = [];
+  try {
+    await _withRecStubs(FIX_IC(async (lawdCd, base) => {
+      asked.push(lawdCd);
+      if (lawdCd === '28260') return base(lawdCd);
+      return null;
+    }), async (ps) => {
+      require('../services/redisCache').rset = async () => {};
+      const result = await ps.getAIRecommendations(BROAD);
+      assert.equal('degraded' in result, false, JSON.stringify(result.degraded));
+    });
+    assert.ok(asked.length > 3, `광역 검색이 아니다: ${asked.join(',')}`);
+    assert.ok(asked.includes('28110'));
+    assert.ok(spy.ttls.includes(10800), JSON.stringify(spy.ttls));
+    assert.ok(!spy.ttls.includes(600));
+  } finally { spy.restore(); }
+});
+
+test('광역: 조회가 실패(onError)한 지역이 있으면 degraded 를 싣고 10분만 기억한다', async () => {
+  const spy = spyRecTtl();
+  const rsetTtls = [];
+  try {
+    await _withRecStubs(FIX_IC(async (lawdCd, base, opts) => {
+      if (lawdCd === '28260') return base(lawdCd);
+      if (lawdCd === '28110') { opts.onError(new Error('가짜 실패')); return null; }
+      return null;
+    }), async (ps) => {
+      require('../services/redisCache').rset = async (k, v, ttl) => { rsetTtls.push(ttl); };
+      const result = await ps.getAIRecommendations(BROAD);
+      assert.equal(result.degraded, true);
+    });
+    assert.ok(spy.ttls.includes(600), JSON.stringify(spy.ttls));
+    assert.equal(rsetTtls.length, 0);
+  } finally { spy.restore(); }
+});
+
+test('거래 함수: 조회 오류일 때만 onError 를 부르고, 거래 0건의 null 에는 부르지 않는다', async () => {
+  const dbPath = require.resolve('../db/client');
+  const txPath = require.resolve('../services/transactionService');
+  const saved = { db: require.cache[dbPath], tx: require.cache[txPath] };
+  let mode = 'empty';
+  const q = () => {
+    const s = { select() { return s; }, eq() { return s; }, gte() { return s; }, order() { return s; },
+      range() { return Promise.resolve(mode === 'err' ? { data: null, error: { message: '시험 오류' } } : { data: [], error: null }); } };
+    return s;
+  };
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { hasAdminEnv: () => true, getSupabaseAdmin: () => ({ from: () => q() }) } };
+  delete require.cache[txPath];
+  try {
+    const svc = require('../services/transactionService');
+    const errs = [];
+    assert.equal(await svc.getRegionRecentTransactions('99001', 6, { onError: (e) => errs.push(e) }), null);
+    assert.equal(errs.length, 0, '0건에 실패를 알렸다');
+    mode = 'err';
+    assert.equal(await svc.getRegionRecentTransactions('99002', 6, { onError: (e) => errs.push(e) }), null);
+    assert.equal(errs.length, 1, '오류를 알리지 않았다');
+    assert.equal(await svc.getRegionRecentTransactions('99003'), null, '옵션 없이 불러도 종전처럼 null');
+  } finally {
+    if (saved.db) require.cache[dbPath] = saved.db; else delete require.cache[dbPath];
+    if (saved.tx) require.cache[txPath] = saved.tx; else delete require.cache[txPath];
+  }
+});

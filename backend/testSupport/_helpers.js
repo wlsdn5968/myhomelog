@@ -479,7 +479,7 @@ async function _withRecStubs(fixture, fn) {
       // ⚠ 네트워크/DB 함수만 덮어쓴다 — LAWD_CODES·LAWD_CODE_TO_NAME·RETIRED_LAWD_CODES 는 실값 그대로.
       // DEGRADED-SHORT-CACHE-1128 (plans/218): 픽스처가 지역별 조회를 갈아끼울 수 있다(일부 지역 실패 재현). 두 번째 인자 base 는 종전 동작이다.
       getRegionRecentTransactions: fixture.getRegionRecentTransactions
-        ? (lawdCd) => fixture.getRegionRecentTransactions(lawdCd, async (l) => rawTx.filter(t => t.lawdCd === l))
+        ? (lawdCd, _m, opts) => fixture.getRegionRecentTransactions(lawdCd, async (l) => rawTx.filter(t => t.lawdCd === l), opts || {})
         : async (lawdCd) => rawTx.filter(t => t.lawdCd === lawdCd),
     },
     [facPath]: {

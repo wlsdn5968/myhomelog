@@ -195,7 +195,8 @@ async function getTransactionsFromHist(lawdCd, dealYm) {
  *   [안전장치] 빈 결과(미ingest 지역)면 null 반환 → 호출부가 기존 월별 경로(MOLIT API 폴백 포함)로
  *   fallback. 매핑은 getTransactionsFromDb 와 동일 포맷 → analyzeTransactions 그대로 호환.
  */
-async function getRegionRecentTransactions(lawdCd, monthsBack = 6) {
+// DEGRADED-SHORT-CACHE-1128 (plans/218): opts.onError 는 조회 실패(catch)일 때만 불린다. 거래가 없어 돌려주는 null 과 구별하려고 둔다.
+async function getRegionRecentTransactions(lawdCd, monthsBack = 6, opts = {}) {
   const admin = dbClient();
   if (!admin) return null;
   const ck = `txregion:${lawdCd}:${monthsBack}`;
@@ -262,6 +263,7 @@ async function getRegionRecentTransactions(lawdCd, monthsBack = 6) {
     return mapped;
   } catch (e) {
     logger.warn({ err: e.message, lawdCd }, 'txregion 단일쿼리 실패 → 기존 월별 경로 폴백');
+    if (typeof opts.onError === 'function') opts.onError(e);
     return null;
   }
 }

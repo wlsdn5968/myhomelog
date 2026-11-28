@@ -670,8 +670,8 @@ async function getAIRecommendations(userCondition) {
       //   null(미ingest·실패)이면 기존 월별 경로(MOLIT API 폴백 포함)로 안전 fallback.
       targetRegions.map(async r => {
         const s0 = Date.now();
-        const _rv = await getRegionRecentTransactions(r.lawdCd);
-        if (_rv == null && _broadMode) _degradedWhy.add('regionTx'); // DEGRADED-SHORT-CACHE-1128: 광역에서 null 이면 [] 로 넘어간다
+        // DEGRADED-SHORT-CACHE-1128: 광역에서는 실패도 [] 로 넘어가므로 실패만 센다. 거래가 없는 지역(인천 28110 등 6개월 0건)의 null 은 정상이다.
+        const _rv = await getRegionRecentTransactions(r.lawdCd, 6, { onError: () => { if (_broadMode) _degradedWhy.add('regionTx'); } });
         const v = _rv ?? (_broadMode ? [] : await getTransactionsByApt(r.lawdCd, ''));
         if (v && v.partial === true) _degradedWhy.add('txPartial'); // 일부 달을 못 읽은 표본(transactionService 의 _markPartial)
         _cq.regions.push({ lawd: r.lawdCd, ms: Date.now() - s0, rows: Array.isArray(v) ? v.length : 0 });
