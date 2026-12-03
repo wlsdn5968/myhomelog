@@ -24,7 +24,8 @@ function lineOf(prefix) {
   const b = html.indexOf('\n', a);
   return html.slice(a, b < 0 ? html.length : b);
 }
-const CONSTS = lineOf('const LOCAL_OWNER_KEY=') + '\n' + lineOf('const _LOCAL_OWNED_KEYS=') + '\n';
+// LOGOUT-CLEAR-1203: 로그아웃 뒤 주인 없음 표시('-') 상수도 함께 읽는다.
+const CONSTS = lineOf('const LOCAL_OWNER_KEY=') + '\n' + lineOf('const _LOCAL_OWNED_KEYS=') + '\n' + lineOf('const LOCAL_OWNER_NONE=') + '\n';
 
 function makeStorage(init = {}) {
   const m = new Map(Object.entries(init));

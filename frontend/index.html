@@ -5291,10 +5291,18 @@ async function loginEmail(){
     }
   }
 }
+// LOGOUT-CLEAR-1203 (plans/216 선택지 B, 운영자 승인 2026-12-03 "권고대로"): 로그아웃할 때 이 기기의 관심 단지와 임장 기록,
+//   도우미 대화 화면을 비운다(공용 기기에서 다음 사람이 앞사람 자료를 보지 않게). 서버 사본이 있어 다시 로그인하면 돌아온다.
+//   올리기를 기다리던 관심 단지 변경은 먼저 올리고, 올리지 못했으면 지울지 묻는다(아니요면 로그아웃하지 않는다).
+//   서버 사본이 없는 알림 목표가, 거래 일정 등은 지우지 않는다(선택지 C 는 권고하지 않음).
 async function logout(){
   const A = window.MHL?.auth;
   if(!A?.ready) return;
+  if(_syncTimer){ clearTimeout(_syncTimer); _syncTimer=null; await _pushBookmarksToServer(); }
+  if(_bmSyncFailed && !confirm('올리지 못한 관심 단지 변경이 있어요. 이 기기에서 지우고 로그아웃할까요?')) return;
   await A.signOut();
+  _clearLocalOwnedOnLogout();
+  try{ newChatSession(true); }catch(_){}
   closeUserMenu();
   toast('로그아웃했어요');
 }
@@ -10958,7 +10966,17 @@ const LOCAL_OWNER_KEY='mhl_local_owner';
 const _LOCAL_OWNED_KEYS=['mhl_bookmarks','mhl_bookmarks_synced_at','mhl_notes'];
 function _getLocalOwner(){try{return localStorage.getItem(LOCAL_OWNER_KEY)||'';}catch{return'';}}
 function _setLocalOwner(id){try{localStorage.setItem(LOCAL_OWNER_KEY,String(id));}catch(_){}}
-function _ownerIsForeign(userId){const o=_getLocalOwner();return !!o&&o!==String(userId);}
+// LOGOUT-CLEAR-1203: 로그아웃하며 비운 기기는 주인을 '-' 로 둔다. 그 뒤 로그인 없이 담은 것은 다음에 로그인하는 계정이 가져간다.
+const LOCAL_OWNER_NONE='-';
+function _ownerIsForeign(userId){const o=_getLocalOwner();return !!o&&o!==LOCAL_OWNER_NONE&&o!==String(userId);}
+function _clearLocalOwnedOnLogout(){
+  try{ for(const k of _LOCAL_OWNED_KEYS) localStorage.removeItem(k); }catch(_){}
+  _setLocalOwner(LOCAL_OWNER_NONE);
+  _bmSyncFailed=false;
+  try{ _fnPulled.clear(); }catch(_){}
+  try{ renderBookmarks(); }catch(_){}
+  try{ if(currentDetail) renderFieldNote(currentDetail); }catch(_){}
+}
 // 주인 표시가 없는 옛 기기용: 이 기기에서 다른 계정이 로그인한 흔적(올리기 표시)이 있고 이 계정의 표시는 없으면 true.
 function _otherAccountLoggedInHere(userId){
   try{
@@ -10978,7 +10996,7 @@ function _reconcileLocalOwner(userId){
   if(!uid) return 'same';
   const owner=_getLocalOwner();
   if(owner===uid) return 'same';
-  if(!owner && !_otherAccountLoggedInHere(uid)){ _setLocalOwner(uid); return 'adopt'; }
+  if(owner===LOCAL_OWNER_NONE || (!owner && !_otherAccountLoggedInHere(uid))){ _setLocalOwner(uid); return 'adopt'; }
   let had=false;
   try{
     for(const k of _LOCAL_OWNED_KEYS){
@@ -10999,6 +11017,7 @@ function _reconcileLocalOwner(userId){
 // 동기화 실패해도 UI 는 영향 X. 다음 saveBookmarks 호출 시 또는 로그인 시 재시도.
 let _syncTimer=null;
 let _syncInflight=false;
+let _bmSyncFailed=false; // LOGOUT-CLEAR-1203: 마지막 관심 단지 올리기가 실패했는지(로그아웃 때 지우기 전에 묻는다)
 function saveBookmarks(bks){
   localStorage.setItem(BK_KEY,JSON.stringify(bks));
   _scheduleBookmarkSync();
@@ -11059,7 +11078,9 @@ async function _pushBookmarksToServer(){
     }
     localStorage.setItem('mhl_bookmarks_synced_at', String(Date.now()));
     _setSyncBadge('ok');
+    _bmSyncFailed = false;
   } catch(e){
+    _bmSyncFailed = true;
     // ABORT-RATE-FILTER-2026-05-13 (Sprint DD): AbortError + HTTP 429 (rate limit) Sentry 제외
     //   둘 다 정상 transient 상황 — handled 코드 path 라 retry 다음 호출 시 자동 복구.
     const msg = String(e?.message || '');
