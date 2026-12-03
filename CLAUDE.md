@@ -179,7 +179,7 @@ DB
 - 인기 단지 실시간 응답을 쓰는 화면은 반드시 `_popRows(j)` 를 거칠 것. → `docs/ops/ui-design-v2.md`
 - 테스트에서 줄바꿈을 `'\n'` 문자로 비교하지 말 것(`\r?\n`). Windows 에서 heredoc 으로 정규식이나 `\n` 이 든 문자열을 바꾸지 말 것(Edit 도구나 node 스크립트 파일). → `docs/ops/ui-design-v2.md`, `docs/ops/operations-rules.md`
 - `frontend/js` 의 스크립트를 모듈(`type=module`)이나 `defer` 로 바꾸지 말 것. HTML 의 onclick 407곳이 전역 이름을 부르고, 본체보다 먼저 실행돼야 한다. 본체가 실행되는 순간(함수 밖) 읽는 값은 `frontend/js` 로 옮기지 않는다(파일을 못 받으면 본체가 통째로 멈춘다. `backend/test/split-1118.test.js`). 화면 코드를 글자로 읽는 새 검사는 `backend/testSupport/readFrontend.js` 를 쓴다. 파일 사이에 새 전역 이름을 쓰면 `eslint.config.mjs` 끝의 두 묶음에 적는다. 함수를 옮길 때 `/* … */` 블록 주석을 반만 옮기지 말 것(본체에 닫히지 않은 주석이 남으면 화면 전체가 멈춘다. 옮기는 스크립트는 미리 보기로 범위부터 본다, 2026-11-20). → `plans/202-frontend-split.md`, `backend/test/split-1116.test.js`, `backend/test/split-1120.test.js`
-- 이 기기 관심 단지의 주인 표시(mhl_local_owner)와 _reconcileLocalOwner, 올리는 두 곳의 _ownerIsForeign 문을 지우지 말 것. 로그아웃 뒤 다른 계정이 로그인하면 앞 계정의 목록이 새 계정 서버로 올라간다. → plans/216-logout-account-local-data.md
+- 이 기기 관심 단지의 주인 표시(mhl_local_owner)와 _reconcileLocalOwner, 올리는 두 곳의 _ownerIsForeign 문을 지우지 말 것. 로그아웃 뒤 다른 계정이 로그인하면 앞 계정의 목록이 새 계정 서버로 올라간다. → plans/216-logout-account-local-data.md 로그아웃 때 비우는 _clearLocalOwnedOnLogout, 주인 없음 표시 '-', 기다렸다 올리는 _flushBookmarkSync 도 지우지 말 것(공용 기기에서 앞사람 자료가 보이거나 마지막 변경이 사라진다, backend/test/logout-clear-1203.test.js).
 
 문구와 화면
 - 화면 문구는 **해요체 · 문장 속 화살표/줄표 나열 금지 · 내부 용어(KAPT·MOLIT·캐시·세션) 금지**. 면책 문장과 법적 고지는 글자 그대로 둔다. → `docs/ops/ui-design-v2.md`, `docs/ops/operations-rules.md`
