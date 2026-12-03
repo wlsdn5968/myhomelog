@@ -197,6 +197,9 @@ test('JIBUN-COL-2026-09-06: 세 매퍼 모두 select 문뿐 아니라 반환 객
 
 
 
+// DATE-REL-1203: 거래일을 오늘 기준 n달 전으로 만든다. 고정 날짜(2026-06-15)는 2026-12 부터 6개월 창 밖으로 밀려 검사가 깨졌다(UTC 기준).
+function _mAgo(n, day) { const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - n); d.setUTCDate(day); return d.toISOString().slice(0, 10); }
+
 // ── Step 4 핵심 경로 ①: apt_master + alias 확정 + A/B 실제 합산 (운영자 재현 사례) ─────────
 test('AI 도우미 시세 — apt_master 히트를 alias 로 확정해 A/B 를 실제로 합산한다 (Plan 051 핵심)', async () => {
   const admin = _mockAptAdmin({
@@ -210,9 +213,9 @@ test('AI 도우미 시세 — apt_master 히트를 alias 로 확정해 A/B 를 �
       { apt_name: '공릉두산', lawd_cd: '11350', sigungu: '노원구', umd_nm: '공릉동', build_year: 1999, deal_count: 15 },
     ],
     molit_transactions: [
-      { apt_name: '풍림아파트A', sigungu: '노원구', umd_nm: '공릉동', deal_amount: 60000, deal_date: '2026-08-20', exclu_use_ar: 59.9 },
-      { apt_name: '풍림아파트A', sigungu: '노원구', umd_nm: '공릉동', deal_amount: 58000, deal_date: '2026-07-10', exclu_use_ar: 59.9 },
-      { apt_name: '풍림아파트B', sigungu: '노원구', umd_nm: '공릉동', deal_amount: 57000, deal_date: '2026-06-15', exclu_use_ar: 59.9 },
+      { apt_name: '풍림아파트A', sigungu: '노원구', umd_nm: '공릉동', deal_amount: 60000, deal_date: _mAgo(1, 20), exclu_use_ar: 59.9 },
+      { apt_name: '풍림아파트A', sigungu: '노원구', umd_nm: '공릉동', deal_amount: 58000, deal_date: _mAgo(2, 10), exclu_use_ar: 59.9 },
+      { apt_name: '풍림아파트B', sigungu: '노원구', umd_nm: '공릉동', deal_amount: 57000, deal_date: _mAgo(3, 15), exclu_use_ar: 59.9 },
     ],
   });
   const { router, restore } = _requireRouterWithAdmin(admin);
@@ -237,8 +240,8 @@ test('AI 도우미 시세 — apt_master 없이도 직접 히트 경로에서 A/
       { apt_name: '상목에버빌B', lawd_cd: '11620', sigungu: '관악구', umd_nm: '신림동', build_year: 2004, deal_count: 30 },
     ],
     molit_transactions: [
-      { apt_name: '상목에버빌A', sigungu: '관악구', umd_nm: '신림동', deal_amount: 70000, deal_date: '2026-08-10', exclu_use_ar: 59.9 },
-      { apt_name: '상목에버빌B', sigungu: '관악구', umd_nm: '신림동', deal_amount: 68000, deal_date: '2026-07-05', exclu_use_ar: 59.9 },
+      { apt_name: '상목에버빌A', sigungu: '관악구', umd_nm: '신림동', deal_amount: 70000, deal_date: _mAgo(1, 10), exclu_use_ar: 59.9 },
+      { apt_name: '상목에버빌B', sigungu: '관악구', umd_nm: '신림동', deal_amount: 68000, deal_date: _mAgo(2, 5), exclu_use_ar: 59.9 },
     ],
   });
   const { router, restore } = _requireRouterWithAdmin(admin);

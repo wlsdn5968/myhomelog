@@ -5298,8 +5298,8 @@ async function loginEmail(){
 async function logout(){
   const A = window.MHL?.auth;
   if(!A?.ready) return;
-  if(_syncTimer){ clearTimeout(_syncTimer); _syncTimer=null; await _pushBookmarksToServer(); }
-  if(_bmSyncFailed && !confirm('올리지 못한 관심 단지 변경이 있어요. 이 기기에서 지우고 로그아웃할까요?')) return;
+  const _flushed = await _flushBookmarkSync();
+  if(!_flushed && !confirm('올리지 못한 관심 단지나 임장 기록 변경이 있어요. 이 기기에서 지우고 로그아웃할까요?')) return;
   await A.signOut();
   _clearLocalOwnedOnLogout();
   try{ newChatSession(true); }catch(_){}
@@ -10969,10 +10969,18 @@ function _setLocalOwner(id){try{localStorage.setItem(LOCAL_OWNER_KEY,String(id))
 // LOGOUT-CLEAR-1203: 로그아웃하며 비운 기기는 주인을 '-' 로 둔다. 그 뒤 로그인 없이 담은 것은 다음에 로그인하는 계정이 가져간다.
 const LOCAL_OWNER_NONE='-';
 function _ownerIsForeign(userId){const o=_getLocalOwner();return !!o&&o!==LOCAL_OWNER_NONE&&o!==String(userId);}
+// LOGOUT-CLEAR-1203 반증 검토 1번: 올리는 중이면 _pushBookmarksToServer 가 다시 예약만 하고 바로 돌아와 기다리는 것이 없었다.
+//   진행 중인 올리기가 끝나기를 5초까지 기다린 뒤 남은 예약을 보낸다. 다 올렸으면 true, 아직이거나 실패했으면 false.
+//   임장 기록 올리기(_syncFieldNote)도 끝나기를 기다리고, 실패한 것이 있으면 false.
+async function _flushBookmarkSync(){
+  for(let i=0;i<50 && (_syncInflight || _fnSyncPending>0);i++) await new Promise(r=>setTimeout(r,100));
+  if(_syncTimer && !_syncInflight){ clearTimeout(_syncTimer); _syncTimer=null; await _pushBookmarksToServer(); }
+  return !_syncInflight && !_syncTimer && !_bmSyncFailed && _fnSyncPending===0 && !_fnSyncFailed;
+}
 function _clearLocalOwnedOnLogout(){
   try{ for(const k of _LOCAL_OWNED_KEYS) localStorage.removeItem(k); }catch(_){}
   _setLocalOwner(LOCAL_OWNER_NONE);
-  _bmSyncFailed=false;
+  _bmSyncFailed=false; _fnSyncFailed=false;
   try{ _fnPulled.clear(); }catch(_){}
   try{ renderBookmarks(); }catch(_){}
   try{ if(currentDetail) renderFieldNote(currentDetail); }catch(_){}
@@ -10996,7 +11004,10 @@ function _reconcileLocalOwner(userId){
   if(!uid) return 'same';
   const owner=_getLocalOwner();
   if(owner===uid) return 'same';
-  if(owner===LOCAL_OWNER_NONE || (!owner && !_otherAccountLoggedInHere(uid))){ _setLocalOwner(uid); return 'adopt'; }
+  // LOGOUT-CLEAR-1203 반증 검토 3번: 로그아웃 뒤('-') 담은 목록은 같은 계정이 다시 로그인해도 올린다. 올리기 표시를 지워
+  //   _migrateBookmarksOnce 가 올린 뒤 서버 목록을 받게 한다(서버 /bookmarks/migrate 는 upsert 라 서버 목록을 지우지 않는다).
+  if(owner===LOCAL_OWNER_NONE){ try{ localStorage.removeItem('mhl_bookmarks_migrated:'+uid); }catch(_){} _setLocalOwner(uid); return 'adopt'; }
+  if(!owner && !_otherAccountLoggedInHere(uid)){ _setLocalOwner(uid); return 'adopt'; }
   let had=false;
   try{
     for(const k of _LOCAL_OWNED_KEYS){
@@ -11018,6 +11029,7 @@ function _reconcileLocalOwner(userId){
 let _syncTimer=null;
 let _syncInflight=false;
 let _bmSyncFailed=false; // LOGOUT-CLEAR-1203: 마지막 관심 단지 올리기가 실패했는지(로그아웃 때 지우기 전에 묻는다)
+let _fnSyncPending=0, _fnSyncFailed=false; // LOGOUT-CLEAR-1203: 진행 중인 임장 기록 올리기 수와 실패 여부
 function saveBookmarks(bks){
   localStorage.setItem(BK_KEY,JSON.stringify(bks));
   _scheduleBookmarkSync();
@@ -11792,9 +11804,10 @@ function saveFieldNote(aptName,safeId){
 async function _syncFieldNote(aptName, saved) {
   const A = window.MHL?.auth;
   if (!A?.user || !A?.session?.access_token) return; // 비로그인은 localStorage 만
+  _fnSyncPending++; // LOGOUT-CLEAR-1203 반증 검토 5번: 로그아웃이 이 기록을 지우기 전에 올리기가 끝나기를 기다린다
   try {
     // STAB-A P1#14 (2026-05-03): timeout 8초 — fire-and-forget 이지만 hang 시 메모리 leak 차단
-    await fetch(`${CFG.api}/field-notes/${encodeURIComponent(aptName)}`, {
+    const r = await fetch(`${CFG.api}/field-notes/${encodeURIComponent(aptName)}`, {
       method: 'PUT',
       headers: await _authHdr({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -11805,7 +11818,9 @@ async function _syncFieldNote(aptName, saved) {
       }),
       signal: AbortSignal.timeout(8000),
     });
-  } catch (_) {} // 실패해도 사용자 흐름 영향 없음
+    if (!r.ok) _fnSyncFailed = true;
+  } catch (_) { _fnSyncFailed = true; } // 실패해도 사용자 흐름 영향 없음(로그아웃 때만 지울지 묻는다)
+  finally { _fnSyncPending--; }
 }
 
 // FN-DELETE-1120 (감사 18-3 의 1): 종전에는 브라우저 저장소만 지워서, 로그인 사용자의 서버 기록이 남았고

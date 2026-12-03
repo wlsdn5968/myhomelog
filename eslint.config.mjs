@@ -146,7 +146,9 @@ export default [
       // SPLIT-1120 (plans/202 4단계 셋째 묶음): frontend/js/briefing.js 의 브리핑 함수(2026-11-20 린트 출력으로 센 이름)
       loadNews: 'readonly', renderBriefing: 'readonly',
       // SPLIT-1127 (plans/202 4단계 넷째 묶음): frontend/js/chat.js 의 도우미 함수(2026-11-27 린트 출력으로 센 이름)
-      closeChatHistory: 'readonly' } },
+      closeChatHistory: 'readonly',
+      // LOGOUT-CLEAR-1203 (plans/216 선택지 B): 본체 logout 이 로그아웃 뒤 대화 화면을 비울 때 부른다
+      newChatSession: 'readonly' } },
   },
   {
     // SPLIT-1127: chat.js 가 실행 시점에 부르는 본체의 함수와 값(2026-11-27 린트 출력으로 센 23개). 세 값은 chat.js 가 바꾼다.
