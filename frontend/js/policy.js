@@ -7,7 +7,7 @@ const POL_CATS = [['all', '전체'], ['loan', '대출'], ['zone', '규제지역�
 const POL_STATES = [['all', '전체'], ['on', '시행 중'], ['soon', '예정·정부안'], ['end', '끝난 것']];
 const POL_STATUS_LABEL = { '시행': '시행', '예정': '예정', '안': '정부안', '계획': '계획', '종료': '끝남' };
 const POL_STATUS_GROUP = { '시행': 'on', '예정': 'soon', '안': 'soon', '종료': 'end', '계획': 'plan' };
-const POL_SRC_NAME = { 'www.korea.kr': '정책브리핑', 'www.fsc.go.kr': '금융위원회', 'www.law.go.kr': '국가법령정보센터', 'www.molit.go.kr': '국토교통부', 'www.mois.go.kr': '행정안전부', 'www.nts.go.kr': '국세청', 'www.mofe.go.kr': '재정경제부' };
+const POL_SRC_NAME = { 'likms.assembly.go.kr': '국회 의안정보', 'www.korea.kr': '정책브리핑', 'www.fsc.go.kr': '금융위원회', 'www.law.go.kr': '국가법령정보센터', 'www.molit.go.kr': '국토교통부', 'www.mois.go.kr': '행정안전부', 'www.nts.go.kr': '국세청', 'www.mofe.go.kr': '재정경제부' };
 let _polCat = 'all', _polState = 'all';
 const _polOpenPlans = new Set(); // 펼친 계획 카드(자료의 순번)
 

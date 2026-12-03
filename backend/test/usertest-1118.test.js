@@ -129,6 +129,8 @@ test('POLICY-1118b: 세컨드홈 특례와 시행령 개정 카드는 법령 원
   assert.equal(decree.status, '시행');
   assert.ok(decree.src.some((u) => u.includes('소득세법시행령/제167조의3')));
   const reform = find('2026년 세제개편안');
-  assert.equal(reform.status, '안');
+  // POLICY-1203: 2026.12.2 국회 본회의가 대안을 의결해 정부안 카드는 끝남으로 바뀌었다(고치기 전: status '안'). 11.18 현행법 대조 문장은 남긴다.
+  assert.equal(reform.status, '종료');
   assert.match(reform.note, /2026\.11\.18/);
+  assert.match(reform.note, /2026\.12\.2 국회 본회의/);
 });

@@ -19,7 +19,7 @@ const OUT = path.join(ROOT, 'frontend', 'js', 'policy-data.js');
 
 const CATS = ['loan', 'zone', 'tax', 'supply', 'rent'];
 const STATUSES = ['시행', '예정', '안', '계획', '종료'];
-const SRC_HOSTS = ['www.korea.kr', 'www.fsc.go.kr', 'www.law.go.kr', 'www.molit.go.kr', 'www.mois.go.kr', 'www.nts.go.kr', 'www.mofe.go.kr'];
+const SRC_HOSTS = ['www.korea.kr', 'www.fsc.go.kr', 'www.law.go.kr', 'www.molit.go.kr', 'www.mois.go.kr', 'www.nts.go.kr', 'www.mofe.go.kr', 'likms.assembly.go.kr'];
 
 /** 자료 모양 검사. 문제를 문자열 배열로 돌려준다(비어 있으면 통과). */
 function validate(data) {
