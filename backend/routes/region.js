@@ -262,12 +262,27 @@ router.get('/menu', async (req, res) => {
   res.json({ groups: out, total: out.reduce((n, g) => n + g.items.length, 0), filtered: !!active });
 });
 
+// CDN-CACHE-1128 (plans/219 1단계): 정상 요약은 CDN 이 6시간 기억하고(재검증 24시간) 함수 호출을 줄인다.
+//   [왜] 이 응답은 헤더가 없어 열 때마다 함수가 돌았다. 서버 렌더 지역 페이지(regionPage.js)는 이미 같은 값을 쓴다.
+//   [어떻게] 예외로 빠진 칸(partial)이 있거나 다섯 칸이 모두 비었으면 CDN 에 굳히지 않는다([[degraded-response-cached-at-edge]]).
+//   그 응답은 buildDashboard 가 이 인스턴스에서 5분만 기억하므로 DB 와 외부 조회가 몰리지 않는다.
+//   방문 수 응답(visits.js, 계획 219 2단계와 4단계)은 화면의 "실시간" 글자 변경이 운영자 확인 대상이라 이번에 하지 않았다.
+function dashboardCacheControl(p) {
+  const partial = !p || (Array.isArray(p.partial) && p.partial.length > 0);
+  const empty = !p || [p.priceIndex, p.txTrend, p.unsold, p.netMigration, p.regulation].every((v) => !v);
+  return (partial || empty)
+    ? 'no-store'
+    : 'public, max-age=0, s-maxage=21600, stale-while-revalidate=86400';
+}
+
 router.get('/dashboard', async (req, res) => {
   const region = resolveRegion({ lawdCd: req.query.lawdCd, name: req.query.name });
   if (!region) {
     return res.status(400).json({ error: '지역을 찾을 수 없어요. lawdCd(권장) 또는 정확한 지역명을 지정해주세요.' });
   }
-  res.json(await buildDashboard(region));
+  const payload = await buildDashboard(region);
+  res.set('Cache-Control', dashboardCacheControl(payload));
+  res.json(payload);
 });
 
 // GWCHECK-REMOVED-2026-08-08 (Sprint AAAAAAA-5→6): 임시 진단 라우트 `_gwcheck` 삭제(1c7890a 에서 추가).
@@ -286,3 +301,4 @@ module.exports = router;
 module.exports.buildDashboard = buildDashboard;
 module.exports.resolveRegion = resolveRegion;
 module.exports.menuEntryForLawd = menuEntryForLawd;
+module.exports._dashboardCacheControl = dashboardCacheControl; // 테스트용(CDN-CACHE-1128)
